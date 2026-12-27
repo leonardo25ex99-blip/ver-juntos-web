@@ -31,7 +31,7 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 #wait b{font-size:24px}#wait span{color:var(--dim)}
 #cams{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));width:min(18vw,220px);min-width:104px;display:grid;gap:8px}
 #cams{touch-action:none;cursor:grab}
-#patch{position:absolute;background:var(--bg);border-radius:8px}
+#patch{position:absolute;pointer-events:none}
 #vol{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--panel);border-radius:18px;padding:20px;width:min(88vw,380px);display:grid;gap:14px}
 #vol label{color:var(--text);font-size:17px}#vol input{width:100%;accent-color:var(--amber);height:32px}
 #keys{position:absolute;left:0;right:0;bottom:calc(100% - 12px);display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:0 10px}
@@ -62,7 +62,7 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 <section id="room" hidden>
   <video id="screen" autoplay playsinline muted></video>
   <div id="wait"><b id="w1"></b><span id="w2"></span></div>
-  <div id="patch" hidden></div>
+  <canvas id="patch" width="32" height="24" hidden></canvas>
   <div id="cams"></div>
   <div id="fx" aria-live="polite"></div>
   <div id="bar">
@@ -333,12 +333,32 @@ function placeCams(){
   c.cssText='';p.hidden=!(o&&b);
   if(o&&b){
     const x=b.x+o[0]*b.w,y=b.y+o[1]*b.h,w=o[2]*b.w,h=o[3]*b.h;
-    p.style.cssText=`left:${x-3}px;top:${y-3}px;width:${w+6}px;height:${h+6}px`;
+    p.style.cssText=`left:${x-6}px;top:${y-6}px;width:${w+12}px;height:${h+12}px`;fillPatch();
     if(!movedCams){c.cssText=`left:${x}px;top:${y}px;right:auto;width:${w}px;min-width:0;gap:${w/20}px`;return}
   }
   if(camPos)c.cssText=`left:${camPos.x*100}%;top:${camPos.y*100}%;right:auto`;
   if(camBig)c.width=['','min(32vw,340px)','min(12vw,130px)'][camBig];
 }
+/* Rellena el hueco con los colores de alrededor, para que casi no se note */
+const PW=32,PH=24,pIn=document.createElement('canvas');pIn.width=PW+2;pIn.height=PH+2;
+const pI=pIn.getContext('2d',{willReadFrequently:true}),pO=$('patch').getContext('2d'),pD=pO.createImageData(PW,PH);
+function fillPatch(){
+  const p=$('patch'),v=$('screen'),b=!p.hidden&&box();if(!b||v.readyState<2)return;
+  const k=v.videoWidth/b.w,x=(p.offsetLeft-b.x)*k,y=(p.offsetTop-b.y)*k,w=p.offsetWidth*k,h=p.offsetHeight*k,cw=w/PW,ch=h/PH,W=PW+2,H=PH+2;
+  pI.clearRect(0,0,W,H);pI.drawImage(v,x-cw,y-ch,w+2*cw,h+2*ch,0,0,W,H);
+  const s=pI.getImageData(0,0,W,H).data,d=pD.data;
+  for(let j=1;j<=PH;j++)for(let i=1;i<=PW;i++){
+    let r=0,g=0,l=0,t=0;const o=((j-1)*PW+i-1)*4,m=Math.min(i,PW+1-i,j,PH+1-j)/3|0;
+    const add=(X,Y,q)=>{const e=(Y*W+X)*4;if(s[e+3]<250)return;r+=s[e]*q;g+=s[e+1]*q;l+=s[e+2]*q;t+=q};
+    for(let n=-2;n<=2;n++){
+      const Y=Math.min(PH,Math.max(1,j+n*m)),X=Math.min(PW,Math.max(1,i+n*m)),z=3-Math.abs(n);
+      add(0,Y,z*(PW+1-i)/i);add(W-1,Y,z*i/(PW+1-i));add(X,0,z*(PH+1-j)/j);add(X,H-1,z*j/(PH+1-j));
+    }
+    if(t){d[o]=r/t;d[o+1]=g/t;d[o+2]=l/t}d[o+3]=255;
+  }
+  pO.putImageData(pD,0,0);
+}
+{const v=$('screen');if(v.requestVideoFrameCallback){const f=()=>{fillPatch();v.requestVideoFrameCallback(f)};v.requestVideoFrameCallback(f)}else setInterval(fillPatch,66)}
 addEventListener('resize',placeCams);$('screen').addEventListener('resize',placeCams);$('screen').addEventListener('loadedmetadata',placeCams);
 {let d=null;const el=$('cams');
  el.onpointerdown=e=>{const r=el.getBoundingClientRect();d={x:e.clientX,y:e.clientY,l:r.left,t:r.top,go:false};el.setPointerCapture(e.pointerId)};
