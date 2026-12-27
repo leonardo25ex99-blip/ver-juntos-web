@@ -26,9 +26,10 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 #home #msg{color:var(--amber);min-height:1.4em}
 #room{position:fixed;inset:0;background:#000}
 #screen{width:100%;height:100%;object-fit:contain;background:#000}
+#room.fill #screen{object-fit:cover}
 #wait{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;background:var(--bg);gap:8px}
 #wait b{font-size:24px}#wait span{color:var(--dim)}
-#cams{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));width:min(24vw,220px);min-width:104px;display:grid;gap:8px}
+#cams{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));width:min(18vw,220px);min-width:104px;display:grid;gap:8px}
 .cam{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);aspect-ratio:4/3}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 .cam.me video{transform:scaleX(-1)}
@@ -62,7 +63,7 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
     <button id="bCam">Cámara</button><button id="bFlip" hidden>Voltear</button><button id="bMic">Micrófono</button>
     <button id="bPause">Pedir pausa</button><button id="bCount">Contar 5</button>
     <button class="rx">😂</button><button class="rx">😮</button><button class="rx">❤️</button>
-    <button id="bFull">Pantalla completa</button><button id="bExit" class="end">Salir</button>
+    <button id="bFit" hidden>Llenar pantalla</button><button id="bFull">Pantalla completa</button><button id="bExit" class="end">Salir</button>
   </div>
 </section>
 <script>
@@ -292,7 +293,7 @@ function render(){
   }
   $('bCam').classList.toggle('on',!!camTrack);$('bCam').textContent=camTrack?'Apagar cámara':'Cámara';
   $('bMic').classList.toggle('on',!!micTrack);$('bMic').textContent=micTrack?'Silenciar':'Micrófono';
-  $('bFlip').hidden=!camTrack;
+  $('bFlip').hidden=!camTrack;$('bFit').hidden=!sharer;
 }
 function status(t){$('msg').textContent=t}
 function fail(t){closing=true;clearTimeout(knockT);if(link)link.close();status(t);$('go').disabled=false}
@@ -329,7 +330,16 @@ $('bMic').onclick=async()=>{
 $('bPause').onclick=()=>{cast({t:'say',m:'¿Le ponemos pausa?'});show('Pausa pedida',1500,true)};
 $('bCount').onclick=()=>{cast({t:'cd',s:5});countdown(5)};
 for(const b of document.querySelectorAll('.rx'))b.onclick=()=>{cast({t:'rx',e:b.textContent});show(b.textContent,1500)};
-$('bFull').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else if($('room').requestFullscreen)$('room').requestFullscreen();else if($('screen').webkitEnterFullscreen)$('screen').webkitEnterFullscreen()};
+function setFit(f){$('room').classList.toggle('fill',f);$('bFit').textContent=f?'Ver sin recortar':'Llenar pantalla';try{localStorage.setItem('vj-fit',f?1:0)}catch(e){}}
+try{setFit(localStorage.getItem('vj-fit')==='1')}catch(e){}
+$('bFit').onclick=()=>setFit(!$('room').classList.contains('fill'));
+$('bFull').onclick=async()=>{
+  const v=$('screen');
+  if(document.fullscreenElement){document.exitFullscreen();return}
+  if($('room').requestFullscreen){
+    try{await $('room').requestFullscreen();if(v.videoWidth>v.videoHeight)await screen.orientation.lock('landscape')}catch(e){} // no todos dejan girar
+  }else if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
+};
 $('bExit').onclick=()=>leave('');
 let quiet;function poke(){$('room').classList.remove('quiet');clearTimeout(quiet);quiet=setTimeout(()=>{if($('wait').hidden)$('room').classList.add('quiet')},5000)}
 for(const ev of ['pointerdown','pointermove','keydown'])addEventListener(ev,poke);
