@@ -30,6 +30,13 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 #wait{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;background:var(--bg);gap:8px}
 #wait b{font-size:24px}#wait span{color:var(--dim)}
 #cams{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));width:min(18vw,220px);min-width:104px;display:grid;gap:8px}
+#cams{touch-action:none;cursor:grab}
+#patch{position:absolute;background:var(--bg);border-radius:8px}
+#vol{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--panel);border-radius:18px;padding:20px;width:min(88vw,380px);display:grid;gap:14px}
+#vol label{color:var(--text);font-size:17px}#vol input{width:100%;accent-color:var(--amber);height:32px}
+#keys{position:absolute;left:0;right:0;bottom:calc(100% - 12px);display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:0 10px}
+#menu{position:absolute;left:10px;top:50%;transform:translateY(-50%);opacity:.85}
+#room.ctl #screen{touch-action:none;cursor:crosshair}
 .cam{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);aspect-ratio:4/3}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 .cam.me video{transform:scaleX(-1)}
@@ -57,13 +64,22 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 <section id="room" hidden>
   <video id="screen" autoplay playsinline muted></video>
   <div id="wait"><b id="w1"></b><span id="w2"></span></div>
+  <div id="patch" hidden></div>
   <div id="cams"></div>
   <div id="fx" aria-live="polite"></div>
+  <button id="menu" hidden aria-label="Mostrar botones">☰</button>
   <div id="bar">
+    <div id="keys" hidden></div>
     <button id="bCam">Cámara</button><button id="bFlip" hidden>Voltear</button><button id="bMic">Micrófono</button>
+    <button id="bCtl" hidden>Tomar control</button><button id="bVol">Volumen</button>
     <button id="bPause">Pedir pausa</button><button id="bCount">Contar 5</button>
     <button class="rx">😂</button><button class="rx">😮</button><button class="rx">❤️</button>
     <button id="bFit" hidden>Llenar pantalla</button><button id="bFull">Pantalla completa</button><button id="bExit" class="end">Salir</button>
+  </div>
+  <div id="vol" hidden>
+    <label>Video: <span id="mv"></span><input type="range" id="rm" min="0" max="200" step="10"></label>
+    <label>Voces: <span id="vv"></span><input type="range" id="rv" min="0" max="400" step="10"></label>
+    <button class="main" id="volOk">Listo</button>
   </div>
 </section>
 <script>
@@ -78,7 +94,8 @@ const rnd=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>(b%36).toSt
 const HOST='host';
 let link=null,closing=false,knocks=0,knockT,accepted=false,role='guest',name='',wake=null,facing='user',code='';
 const peers=new Map(), allowed=new Map(), early=[];
-let camTrack=null,micTrack=null,actx=null;
+let camTrack=null,micTrack=null,actx=null,gMovie=null,gVoice=null,ctlId=null,movedCams=false,camPos=null,camBig=0;
+const VOL={m:100,v:200};try{const o=JSON.parse(localStorage.getItem('vj-vol'));if(o){VOL.m=+o.m;VOL.v=+o.v}}catch(e){}
 
 try{$('name').value=localStorage.getItem('vj-name')||''}catch(e){}
 $('code').value=(q.get('sala')||'').toUpperCase();
@@ -225,12 +242,13 @@ async function onRtc(id,p){
 function flush(P){P.ready=true;P.ice.splice(0).forEach(c=>P.pc.addIceCandidate(c).catch(()=>{}))}
 function wire(P){
   P.tx[0].sender.replaceTrack(micTrack);P.tx[1].sender.replaceTrack(camTrack);
-  const a=new Audio();a.srcObject=new MediaStream([P.tx[0].receiver.track]);a.autoplay=true;a.play().catch(()=>{});P.audio=a;
+  const a=new Audio();a.srcObject=new MediaStream([P.tx[0].receiver.track]);a.autoplay=true;a.muted=true;a.play().catch(()=>{});P.audio=a; // Chrome necesita el elemento aunque suene por WebAudio
+  P.node=actx.createMediaStreamSource(a.srcObject);P.node.connect(gVoice);
   P.camStream=new MediaStream([P.tx[1].receiver.track]);P.scrStream=new MediaStream([P.tx[2].receiver.track]);
 }
 function drop(id){
   const P=peers.get(id);if(!P)return;peers.delete(id);allowed.delete(id);clearTimeout(P.dead);
-  if(P.audio)P.audio.srcObject=null;P.pc.close();
+  if(P.audio)P.audio.srcObject=null;if(P.node)P.node.disconnect();P.pc.close();if(ctlId===id)ctlId=null;
   if(id===HOST&&!closing){leave(P.ever?'La sala terminó.':'La red no permitió conectar los dos aparatos. Prueba con Wi-Fi en lugar de datos móviles.');return}
   render();
 }
@@ -239,10 +257,17 @@ function drop(id){
 function sendState(P){const s=JSON.stringify({t:'st',name,role,cam:!!camTrack,mic:!!micTrack,scr:false});for(const x of P?[P]:peers.values())if(x.ctl.readyState==='open')x.ctl.send(s)}
 function cast(o){const s=JSON.stringify(o);for(const P of peers.values())if(P.ctl.readyState==='open')P.ctl.send(s)}
 function onCtl(P,m){
-  if(m.t==='st'){P.st=m;P.name=String(m.name||P.name).slice(0,20);render()}
+  if(m.t==='st'){P.st=m;if(ctlId===P.id&&!m.scr)ctlId=null;P.name=String(m.name||P.name).slice(0,20);render()}
   if(m.t==='cd')countdown(+m.s||5);
   if(m.t==='rx')show(String(m.e).slice(0,8),1800);
   if(m.t==='say')show(P.name+': '+String(m.m).slice(0,60),4000,true);
+  if(m.t==='ctl'){
+    if(m.a==='ok'&&P.st.scr){ctlId=P.id;show('Ya tienes el control',2500,true);poke()}
+    if(m.a==='no')show(P.name+' no dio permiso',3500,true);
+    if(m.a==='end'&&ctlId===P.id){ctlId=null;show('Terminó el control',2500,true)}
+    if(m.a==='ask')P.ctl.send('{"t":"ctl","a":"no"}');
+    render();
+  }
   if(m.t==='bye')drop(P.id);
 }
 let fxT;function show(t,ms,small){clearTimeout(fxT);$('fx').className=small?'txt':'';$('fx').textContent=t;fxT=setTimeout(()=>$('fx').textContent='',ms)}
@@ -267,7 +292,7 @@ function onSound(buf){
   if(playAt<now+.01)playAt=now+.18;
   if(playAt>now+.7)return;              // vamos atrasados: descarta para no acumular retraso
   const b=actx.createBuffer(2,x[0].length,48000);b.copyToChannel(x[0],0);b.copyToChannel(x[1],1);
-  const s=actx.createBufferSource();s.buffer=b;s.connect(actx.destination);s.start(playAt);playAt+=b.duration;
+  const s=actx.createBufferSource();s.buffer=b;s.connect(gMovie);s.start(playAt);playAt+=b.duration;
 }
 
 /* ---------- pantalla ---------- */
@@ -294,7 +319,53 @@ function render(){
   $('bCam').classList.toggle('on',!!camTrack);$('bCam').textContent=camTrack?'Apagar cámara':'Cámara';
   $('bMic').classList.toggle('on',!!micTrack);$('bMic').textContent=micTrack?'Silenciar':'Micrófono';
   $('bFlip').hidden=!camTrack;$('bFit').hidden=!sharer;
+  if(!sharer)movedCams=false;
+  $('bCtl').hidden=!(sharer&&sharer.st.can);$('bCtl').textContent=ctlId?'Soltar control':'Tomar control';$('bCtl').classList.toggle('on',!!ctlId);
+  $('keys').hidden=$('menu').hidden=!ctlId;$('room').classList.toggle('ctl',!!ctlId);
+  for(const b of document.querySelectorAll('.arrow'))b.hidden=!(sharer&&sharer.st.nav);
+  placeCams();
 }
+function setVol(){if(gMovie){gMovie.gain.value=VOL.m/100;gVoice.gain.value=VOL.v/100}$('rm').value=VOL.m;$('rv').value=VOL.v;$('mv').textContent=VOL.m+' %';$('vv').textContent=VOL.v+' %';try{localStorage.setItem('vj-vol',JSON.stringify(VOL))}catch(e){}}
+$('rm').oninput=e=>{VOL.m=+e.target.value;setVol()};$('rv').oninput=e=>{VOL.v=+e.target.value;setVol()};setVol();
+$('bVol').onclick=()=>$('vol').hidden=!$('vol').hidden;$('volOk').onclick=()=>$('vol').hidden=true;
+
+/* ---------- cámaras: tapan las que ya vienen en la imagen, y se arrastran ---------- */
+const sharerNow=()=>role==='cam'?null:[...peers.values()].find(P=>P.st.scr&&P.scrStream);
+function box(){const v=$('screen'),W=v.clientWidth,H=v.clientHeight,w=v.videoWidth,h=v.videoHeight;if(!w||!W)return null;const k=($('room').classList.contains('fill')?Math.max:Math.min)(W/w,H/h);return{x:(W-w*k)/2,y:(H-h*k)/2,w:w*k,h:h*k}}
+function placeCams(){
+  const P=sharerNow(),b=P&&box(),o=P&&Array.isArray(P.st.ov)&&P.st.ov.length===4&&P.st.ov.every(n=>n>=0&&n<=1)?P.st.ov:null,c=$('cams').style,p=$('patch');
+  c.cssText='';p.hidden=!(o&&b);
+  if(o&&b){
+    const x=b.x+o[0]*b.w,y=b.y+o[1]*b.h,w=o[2]*b.w,h=o[3]*b.h;
+    p.style.cssText=`left:${x-3}px;top:${y-3}px;width:${w+6}px;height:${h+6}px`;
+    if(!movedCams){c.cssText=`left:${x}px;top:${y}px;right:auto;width:${w}px;min-width:0;gap:${w/20}px`;return}
+  }
+  if(camPos)c.cssText=`left:${camPos.x*100}%;top:${camPos.y*100}%;right:auto`;
+  if(camBig)c.width=['','min(32vw,340px)','min(12vw,130px)'][camBig];
+}
+addEventListener('resize',placeCams);$('screen').addEventListener('resize',placeCams);$('screen').addEventListener('loadedmetadata',placeCams);
+{let d=null;const el=$('cams');
+ el.onpointerdown=e=>{const r=el.getBoundingClientRect();d={x:e.clientX,y:e.clientY,l:r.left,t:r.top,go:false};el.setPointerCapture(e.pointerId)};
+ el.onpointermove=e=>{if(!d)return;const dx=e.clientX-d.x,dy=e.clientY-d.y;if(!d.go&&Math.hypot(dx,dy)<8)return;d.go=true;movedCams=true;
+  camPos={x:Math.min(Math.max(0,d.l+dx),innerWidth-el.offsetWidth)/innerWidth,y:Math.min(Math.max(0,d.t+dy),innerHeight-60)/innerHeight};placeCams()};
+ el.onpointerup=()=>{if(d&&!d.go){movedCams=true;camBig=(camBig+1)%3;placeCams()}d=null};el.onpointercancel=()=>d=null}
+
+/* ---------- controlar la pantalla compartida ---------- */
+const ctlSend=o=>{const P=peers.get(ctlId);if(P&&P.ctl.readyState==='open')P.ctl.send(JSON.stringify({t:'ctl',...o}))};
+$('bCtl').onclick=()=>{
+  if(ctlId){ctlSend({a:'end'});ctlId=null;render();return}
+  const P=sharerNow();if(P&&P.ctl.readyState==='open'){P.ctl.send('{"t":"ctl","a":"ask"}');show('Pidiendo permiso a '+P.name+'…',4000,true)}
+};
+for(const [t,k] of [['Atrás','back'],['Inicio','home'],['Apps','recents'],['⏪','rw'],['⏯','play'],['⏩','ff'],['Vol −','vdown'],['Vol +','vup'],['◀','left'],['▲','up'],['▼','down'],['▶','right'],['OK','ok']]){
+  const b=document.createElement('button');b.textContent=t;b.dataset.k=k;if(['left','up','down','right','ok'].includes(k))b.className='arrow';b.onclick=()=>ctlSend({a:'key',k});$('keys').append(b)}
+$('menu').onclick=()=>{if($('room').classList.contains('quiet'))poke();else $('room').classList.add('quiet')};
+{let g=null;const v=$('screen'),at=e=>{const b=box(),r=v.getBoundingClientRect();return b?[(e.clientX-r.left-b.x)/b.w,(e.clientY-r.top-b.y)/b.h]:null};
+ v.onpointerdown=e=>{if(!ctlId)return;const p=at(e);if(!p)return;g={p:[...p],t:Date.now(),x:e.clientX,y:e.clientY};v.setPointerCapture(e.pointerId);e.preventDefault()};
+ v.onpointermove=e=>{if(g){const p=at(e);if(p)g.p.push(...p)}};
+ v.onpointerup=e=>{if(!g)return;const n=g.p.length/2,ms=Date.now()-g.t;let q=g.p.slice(0,2);
+  if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>=10){const k=Math.min(n,20);q=[];for(let i=0;i<k;i++){const j=k<2?0:Math.floor(i*(n-1)/(k-1));q.push(g.p[2*j],g.p[2*j+1])}}
+  ctlSend({a:'g',p:q,ms});g=null};
+ v.onpointercancel=()=>g=null}
 function status(t){$('msg').textContent=t}
 function fail(t){closing=true;clearTimeout(knockT);if(link)link.close();status(t);$('go').disabled=false}
 async function lock(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
@@ -304,6 +375,7 @@ function leave(t){
   for(const P of [...peers.values()]){peers.delete(P.id);clearTimeout(P.dead);setTimeout(()=>P.pc.close(),300)}
   for(const t of [camTrack,micTrack])if(t)t.stop();camTrack=micTrack=null;allowed.clear();early.length=0;
   if(wake)wake.release().catch(()=>{});$('cams').textContent='';clearInterval(cdT);$('fx').textContent='';$('screen').srcObject=null;
+  ctlId=null;$('vol').hidden=true;
   $('room').hidden=true;$('home').hidden=false;$('go').disabled=false;status(t||'');
 }
 async function getCam(){
@@ -330,7 +402,7 @@ $('bMic').onclick=async()=>{
 $('bPause').onclick=()=>{cast({t:'say',m:'¿Le ponemos pausa?'});show('Pausa pedida',1500,true)};
 $('bCount').onclick=()=>{cast({t:'cd',s:5});countdown(5)};
 for(const b of document.querySelectorAll('.rx'))b.onclick=()=>{cast({t:'rx',e:b.textContent});show(b.textContent,1500)};
-function setFit(f){$('room').classList.toggle('fill',f);$('bFit').textContent=f?'Ver sin recortar':'Llenar pantalla';try{localStorage.setItem('vj-fit',f?1:0)}catch(e){}}
+function setFit(f){$('room').classList.toggle('fill',f);placeCams();$('bFit').textContent=f?'Ver sin recortar':'Llenar pantalla';try{localStorage.setItem('vj-fit',f?1:0)}catch(e){}}
 try{setFit(localStorage.getItem('vj-fit')==='1')}catch(e){}
 $('bFit').onclick=()=>setFit(!$('room').classList.contains('fill'));
 $('bFull').onclick=async()=>{
@@ -342,7 +414,7 @@ $('bFull').onclick=async()=>{
 };
 $('bExit').onclick=()=>leave('');
 let quiet;function poke(){$('room').classList.remove('quiet');clearTimeout(quiet);quiet=setTimeout(()=>{if($('wait').hidden)$('room').classList.add('quiet')},5000)}
-for(const ev of ['pointerdown','pointermove','keydown'])addEventListener(ev,poke);
+for(const ev of ['pointerdown','pointermove','keydown'])addEventListener(ev,e=>{if(!ctlId||e.target!==$('screen')&&e.target!==$('menu'))poke()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('room').hidden)lock()});
 addEventListener('pagehide',()=>{if(accepted&&!closing)cast({t:'bye'})});
 $('form').onsubmit=e=>{
@@ -352,6 +424,7 @@ $('form').onsubmit=e=>{
   try{localStorage.setItem('vj-name',name)}catch(e){}
   role=$('asCam').checked?'cam':'guest';
   actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume();
+  if(!gMovie){const lim=actx.createDynamicsCompressor();lim.threshold.value=-3;lim.ratio.value=12;lim.connect(actx.destination);gMovie=actx.createGain();gVoice=actx.createGain();gMovie.connect(lim);gVoice.connect(lim)}setVol();
   closing=false;accepted=false;
   $('go').disabled=true;status('Conectando…');connect();
 };
