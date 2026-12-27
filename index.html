@@ -35,8 +35,6 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
 #vol{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--panel);border-radius:18px;padding:20px;width:min(88vw,380px);display:grid;gap:14px}
 #vol label{color:var(--text);font-size:17px}#vol input{width:100%;accent-color:var(--amber);height:32px}
 #keys{position:absolute;left:0;right:0;bottom:calc(100% - 12px);display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:0 10px}
-#menu{position:absolute;left:10px;top:50%;transform:translateY(-50%);opacity:.85}
-#room.ctl #screen{touch-action:none;cursor:crosshair}
 .cam{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);aspect-ratio:4/3}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 .cam.me video{transform:scaleX(-1)}
@@ -67,7 +65,6 @@ input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(
   <div id="patch" hidden></div>
   <div id="cams"></div>
   <div id="fx" aria-live="polite"></div>
-  <button id="menu" hidden aria-label="Mostrar botones">☰</button>
   <div id="bar">
     <div id="keys" hidden></div>
     <button id="bCam">Cámara</button><button id="bFlip" hidden>Voltear</button><button id="bMic">Micrófono</button>
@@ -321,8 +318,7 @@ function render(){
   $('bFlip').hidden=!camTrack;$('bFit').hidden=!sharer;
   if(!sharer)movedCams=false;
   $('bCtl').hidden=!(sharer&&sharer.st.can);$('bCtl').textContent=ctlId?'Soltar control':'Tomar control';$('bCtl').classList.toggle('on',!!ctlId);
-  $('keys').hidden=$('menu').hidden=!ctlId;$('room').classList.toggle('ctl',!!ctlId);
-  for(const b of document.querySelectorAll('.arrow'))b.hidden=!(sharer&&sharer.st.nav);
+  $('keys').hidden=!ctlId;
   placeCams();
 }
 function setVol(){if(gMovie){gMovie.gain.value=VOL.m/100;gVoice.gain.value=VOL.v/100}$('rm').value=VOL.m;$('rv').value=VOL.v;$('mv').textContent=VOL.m+' %';$('vv').textContent=VOL.v+' %';try{localStorage.setItem('vj-vol',JSON.stringify(VOL))}catch(e){}}
@@ -356,16 +352,8 @@ $('bCtl').onclick=()=>{
   if(ctlId){ctlSend({a:'end'});ctlId=null;render();return}
   const P=sharerNow();if(P&&P.ctl.readyState==='open'){P.ctl.send('{"t":"ctl","a":"ask"}');show('Pidiendo permiso a '+P.name+'…',4000,true)}
 };
-for(const [t,k] of [['Atrás','back'],['Inicio','home'],['Apps','recents'],['⏪','rw'],['⏯','play'],['⏩','ff'],['Vol −','vdown'],['Vol +','vup'],['◀','left'],['▲','up'],['▼','down'],['▶','right'],['OK','ok']]){
-  const b=document.createElement('button');b.textContent=t;b.dataset.k=k;if(['left','up','down','right','ok'].includes(k))b.className='arrow';b.onclick=()=>ctlSend({a:'key',k});$('keys').append(b)}
-$('menu').onclick=()=>{if($('room').classList.contains('quiet'))poke();else $('room').classList.add('quiet')};
-{let g=null;const v=$('screen'),at=e=>{const b=box(),r=v.getBoundingClientRect();return b?[(e.clientX-r.left-b.x)/b.w,(e.clientY-r.top-b.y)/b.h]:null};
- v.onpointerdown=e=>{if(!ctlId)return;const p=at(e);if(!p)return;g={p:[...p],t:Date.now(),x:e.clientX,y:e.clientY};v.setPointerCapture(e.pointerId);e.preventDefault()};
- v.onpointermove=e=>{if(g){const p=at(e);if(p)g.p.push(...p)}};
- v.onpointerup=e=>{if(!g)return;const n=g.p.length/2,ms=Date.now()-g.t;let q=g.p.slice(0,2);
-  if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>=10){const k=Math.min(n,20);q=[];for(let i=0;i<k;i++){const j=k<2?0:Math.floor(i*(n-1)/(k-1));q.push(g.p[2*j],g.p[2*j+1])}}
-  ctlSend({a:'g',p:q,ms});g=null};
- v.onpointercancel=()=>g=null}
+for(const [t,k] of [['⏪','rw'],['⏯ Pausa','play'],['⏩','ff'],['Siguiente','next'],['Vol −','vdown'],['Vol +','vup']]){
+  const b=document.createElement('button');b.textContent=t;b.dataset.k=k;b.onclick=()=>ctlSend({a:'key',k});$('keys').append(b)}
 function status(t){$('msg').textContent=t}
 function fail(t){closing=true;clearTimeout(knockT);if(link)link.close();status(t);$('go').disabled=false}
 async function lock(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
@@ -414,7 +402,7 @@ $('bFull').onclick=async()=>{
 };
 $('bExit').onclick=()=>leave('');
 let quiet;function poke(){$('room').classList.remove('quiet');clearTimeout(quiet);quiet=setTimeout(()=>{if($('wait').hidden)$('room').classList.add('quiet')},5000)}
-for(const ev of ['pointerdown','pointermove','keydown'])addEventListener(ev,e=>{if(!ctlId||e.target!==$('screen')&&e.target!==$('menu'))poke()});
+for(const ev of ['pointerdown','pointermove','keydown'])addEventListener(ev,poke);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('room').hidden)lock()});
 addEventListener('pagehide',()=>{if(accepted&&!closing)cast({t:'bye'})});
 $('form').onsubmit=e=>{
